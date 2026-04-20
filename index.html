@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Nitro Racer: Day & Night Pro</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', 'Arial Black', sans-serif; background: #000; touch-action: none; }
+        #ui { position: absolute; top: 20px; left: 20px; color: white; text-shadow: 2px 2px 4px #000; z-index: 10; pointer-events: none; }
+        #level-indicator { font-size: 1rem; color: #f1c40f; letter-spacing: 2px; font-weight: bold; }
+        
+        #dashboard {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 15px; z-index: 20;
+        }
+        .gauge { background: rgba(0,0,0,0.8); border: 1px solid #444; padding: 15px; border-radius: 20px; text-align: center; color: white; min-width: 110px; }
+        #speed-val { font-size: 2.8rem; font-weight: 900; color: #00ffcc; line-height: 1; }
+        #nitro-bar { width: 100%; height: 10px; background: #222; margin-top: 8px; border-radius: 5px; overflow: hidden; border: 1px solid #444; }
+        #nitro-fill { width: 100%; height: 100%; background: linear-gradient(90deg, #00d2ff, #3a7bd5); transition: width 0.1s; }
+        
+        .modal {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: rgba(0,0,0,0.95); color: white; padding: 40px; text-align: center;
+            display: none; border-radius: 30px; border: 4px solid #ff4444; z-index: 100; min-width: 300px;
+        }
+        .stat-val { font-size: 2rem; color: #f1c40f; margin-bottom: 20px; }
+        button { padding: 15px 40px; background: #ff4444; border: none; color: white; font-weight: bold; cursor: pointer; border-radius: 50px; font-size: 1.2rem; transition: 0.3s; }
+        button:hover { transform: scale(1.1); background: #ff6666; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div id="level-indicator">LEVEL 1: COASTAL DRIVE</div>
+        <div id="dist-display" style="font-size: 2.5rem; font-weight: 900;">0m</div>
+        <div id="best-score" style="color: #f1c40f; opacity: 0.8;">BEST: 0m</div>
+    </div>
+
+    <div id="dashboard">
+        <div class="gauge">
+            <div id="speed-val">0</div>
+            <div style="font-size: 0.7rem; color: #aaa; letter-spacing: 1px;">KM/H</div>
+        </div>
+        <div class="gauge">
+            <div style="font-size: 0.7rem; color: #00d2ff; font-weight: bold;">NITRO SYSTEM</div>
+            <div id="nitro-bar"><div id="nitro-fill"></div></div>
+        </div>
+    </div>
+
+    <div id="crash-screen" class="modal">
+        <h1 style="font-size: 3.5rem; margin: 0; color: #ff4444;">WRECKED!</h1>
+        <div style="margin: 20px 0;">
+            <div style="color: #aaa;">DISTANCE</div>
+            <div id="final-dist" class="stat-val">0m</div>
+            <div style="color: #aaa;">RECORD</div>
+            <div id="best-dist-modal" class="stat-val">0m</div>
+        </div>
+        <button onclick="location.reload()">RESTART ENGINE</button>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let scene, camera, renderer, player, roadGroup, sun, ambient;
+        let trafficCars = [], environment = [];
+        let distance = 0, speed = 0, nitroAmt = 100;
+        let gameActive = true;
+        
+        const keys = { w: false, space: false, a: false, d: false };
+        const highScore = localStorage.getItem('nitroBestScore') || 0;
+
+        function init() {
+            document.getElementById('best-score').innerText = `BEST: ${Math.floor(highScore)}m`;
+
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 6, 15);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            // Light Setup
+            sun = new THREE.DirectionalLight(0xffffff, 2);
+            sun.position.set(50, 100, 50);
+            scene.add(sun);
+            ambient = new THREE.AmbientLight(0xffffff, 0.5);
+            scene.add(ambient);
+
+            roadGroup = new THREE.Group();
+            scene.add(roadGroup);
+
+            // Road Geometry
+            const road = new THREE.Mesh(
+                new THREE.PlaneGeometry(35, 20000), 
+                new THREE.MeshStandardMaterial({color: 0x151515, roughness: 0.7})
+            );
+            road.rotation.x = -Math.PI / 2;
+            roadGroup.add(road);
+
+            // Shoulder/Grass
+            const grass = new THREE.Mesh(
+                new THREE.PlaneGeometry(2000, 20000), 
+                new THREE.MeshStandardMaterial({color: 0x112200})
+            );
+            grass.rotation.x = -Math.PI / 2;
+            grass.position.y = -0.15;
+            roadGroup.add(grass);
+
+            player = createCar(0xff0000, true);
+            scene.add(player);
+
+            // Controls
+            window.addEventListener('keydown', (e) => handleInput(e.code, true));
+            window.addEventListener('keyup', (e) => handleInput(e.code, false));
+
+            animate();
+            setInterval(spawnTraffic, 700);
+            setInterval(spawn3DTree, 150);
+        }
+
+        function handleInput(code, isPressed) {
+            if(code === 'KeyW' || code === 'ArrowUp') keys.w = isPressed;
+            if(code === 'Space') keys.space = isPressed;
+            if(code === 'KeyA' || code === 'ArrowLeft') keys.a = isPressed;
+            if(code === 'KeyD' || code === 'ArrowRight') keys.d = isPressed;
+        }
+
+        function createCar(color, isPlayer = false) {
+            const group = new THREE.Group();
+            
+            // Body
+            const body = new THREE.Mesh(
+                new THREE.BoxGeometry(2.6, 0.8, 5.2), 
+                new THREE.MeshStandardMaterial({color, metalness: 0.5, roughness: 0.2})
+            );
+            body.position.y = 0.6;
+            group.add(body);
+            
+            // Cab
+            const cab = new THREE.Mesh(
+                new THREE.BoxGeometry(2, 0.7, 2.5), 
+                new THREE.MeshStandardMaterial({color: 0x050505})
+            );
+            cab.position.set(0, 1.2, 0.2);
+            group.add(cab);
+
+            if(isPlayer) {
+                // High-speed Exhaust Flame
+                const flame = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.1, 0.8, 3), 
+                    new THREE.MeshBasicMaterial({color: 0x00ffff, transparent: true, opacity: 0})
+                );
+                flame.position.set(0, 0.5, 3.8);
+                flame.rotation.x = Math.PI/2;
+                group.add(flame); group.flame = flame;
+
+                // Player Headlights
+                const headlight = new THREE.SpotLight(0xffffff, 0, 150, 0.5);
+                headlight.position.set(0, 1, -2);
+                headlight.target.position.set(0, 0, -30);
+                group.add(headlight);
+                group.add(headlight.target);
+                group.headlight = headlight;
+            }
+            return group;
+        }
+
+        function spawn3DTree() {
+            if(!gameActive) return;
+            const tree = new THREE.Group();
+            
+            const trunk = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.4, 0.6, 5), 
+                new THREE.MeshStandardMaterial({color: 0x3d2000})
+            );
+            trunk.position.y = 2.5;
+
+            const foliage = new THREE.Mesh(
+                new THREE.ConeGeometry(3.5, 9, 7), 
+                new THREE.MeshStandardMaterial({color: 0x0a2b0a})
+            );
+            foliage.position.y = 7;
+
+            tree.add(trunk, foliage);
+            tree.position.set(Math.random() > 0.5 ? 35 : -35, 0, -1000);
+            roadGroup.add(tree);
+            environment.push(tree);
+        }
+
+        function spawnTraffic() {
+            if(!gameActive) return;
+            const npc = createCar(Math.random() * 0xffffff);
+            const laneX = (Math.floor(Math.random() * 3) - 1) * 9;
+            npc.position.set(laneX, 0, -900);
+            npc.speedOffset = Math.random() * 1.2;
+            roadGroup.add(npc);
+            trafficCars.push(npc);
+        }
+
+        function updateEnvironment() {
+            if (distance < 2500) {
+                // LEVEL 1: DAY
+                scene.background = new THREE.Color(0x87ceeb);
+                scene.fog = new THREE.Fog(0x87ceeb, 100, 600);
+                sun.intensity = 2.5;
+                ambient.intensity = 0.7;
+                player.headlight.intensity = 0;
+                document.getElementById('level-indicator').innerText = "LEVEL 1: DAYLIGHT HIGHWAY";
+            } else {
+                // LEVEL 2: NIGHT
+                scene.background = new THREE.Color(0x020205);
+                scene.fog = new THREE.Fog(0x020205, 40, 180);
+                sun.intensity = 0.1;
+                ambient.intensity = 0.05;
+                player.headlight.intensity = 150; // High intensity for night
+                document.getElementById('level-indicator').innerText = "LEVEL 2: MIDNIGHT RUN";
+            }
+        }
+
+        function onCrash() {
+            gameActive = false;
+            if(distance > highScore) localStorage.setItem('nitroBestScore', distance);
+            
+            document.getElementById('final-dist').innerText = Math.floor(distance) + "m";
+            document.getElementById('best-dist-modal').innerText = Math.floor(Math.max(distance, highScore)) + "m";
+            document.getElementById('crash-screen').style.display = 'block';
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (gameActive) {
+                updateEnvironment();
+
+                // PHYSICS & SPEED LOGIC
+                let targetSpeed = 0;
+                let accelScale = 0.08; // Base acceleration rate
+
+                if (keys.space && nitroAmt > 0) {
+                    targetSpeed = 350;
+                    nitroAmt -= 1.2;
+                    accelScale = 0.35; // BUFFED: Snap to 350kmph almost instantly
+                    player.flame.opacity = 1.0;
+                    camera.fov = 65 + (speed/10); // FOV Warp effect
+                    camera.updateProjectionMatrix();
+                } else if (keys.w) {
+                    targetSpeed = 200;
+                    accelScale = 0.15; // BUFFED: Snap to 200kmph quickly
+                    player.flame.opacity = 0;
+                    if(nitroAmt < 100) nitroAmt += 0.2;
+                } else {
+                    targetSpeed = 0;
+                    accelScale = 0.05; // Natural slowing down
+                    player.flame.opacity = 0;
+                    if(nitroAmt < 100) nitroAmt += 0.4;
+                }
+
+                // Smoothly update speed based on the new fast acceleration scale
+                speed += (targetSpeed - speed) * accelScale;
+                
+                const step = speed / 65;
+                distance += step;
+
+                // UI Updates
+                document.getElementById('speed-val').innerText = Math.floor(speed);
+                document.getElementById('nitro-fill').style.width = nitroAmt + "%";
+                document.getElementById('dist-display').innerText = Math.floor(distance) + "m";
+
+                // Movement
+                if(keys.a && player.position.x > -14) player.position.x -= 0.5;
+                if(keys.d && player.position.x < 14) player.position.x += 0.5;
+
+                // Traffic & Obstacles
+                trafficCars.forEach((npc, i) => {
+                    npc.position.z += step - npc.speedOffset;
+                    const npcPos = npc.getWorldPosition(new THREE.Vector3());
+                    if(player.position.distanceTo(npcPos) < 3.5) onCrash();
+                    if(npc.position.z > 50) { roadGroup.remove(npc); trafficCars.splice(i,1); }
+                });
+
+                environment.forEach((obj, i) => {
+                    obj.position.z += step;
+                    if(obj.position.z > 50) { roadGroup.remove(obj); environment.splice(i,1); }
+                });
+            }
+            renderer.render(scene, camera);
+        }
+        init();
+    </script>
+</body>
+</html>
